@@ -36,6 +36,9 @@ export const RequestFrameSchema = Type.Object({
   id: Type.String(),
   type: Type.String(),
   params: Type.Optional(Type.Unknown()),
+  /** Peer-broker proxies forward their caller's deadline so the primary does
+   *  not cut long requests (browser_run_js, tasks) off at its 10 s default. */
+  timeoutMs: Type.Optional(Type.Number()),
 });
 
 export const ResponseFrameSchema = Type.Object({

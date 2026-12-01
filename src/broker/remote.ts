@@ -312,7 +312,11 @@ export class RemoteBrowserAgentBroker {
     }
 
     const id = randomUUID();
-    const payload = JSON.stringify({ v: 1, kind: 'request', id, type, params });
+    const timeoutMs = options.timeoutMs ?? this.requestTimeoutMs;
+    // Forward the deadline: otherwise the primary applies its own 10 s default,
+    // times out long calls early while the extension keeps running them (and
+    // holding the input lock), so follow-up calls fail with E_BUSY.
+    const payload = JSON.stringify({ v: 1, kind: 'request', id, type, params, timeoutMs });
 
     return await new Promise<ResponseFrame>((resolve, reject) => {
       let releaseAbort = () => {};
@@ -325,7 +329,7 @@ export class RemoteBrowserAgentBroker {
 
       const timeout = setTimeout(() => {
         settle(() => reject(new Error(`Request timed out: ${type}`)));
-      }, options.timeoutMs ?? this.requestTimeoutMs);
+      }, timeoutMs);
       timeout.unref?.();
 
       this.pendingRequests.set(id, {

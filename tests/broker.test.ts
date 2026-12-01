@@ -200,6 +200,48 @@ test('remote broker proxies requests through the primary broker bridge', async (
   await primary.stop();
 });
 
+test('primary honours the proxy caller deadline instead of its own default timeout', async () => {
+  const port = await getFreePort();
+  const root0 = await mkdtemp(join(tmpdir(), 'pi-browser-agent-broker-'));
+  const primary = new BrowserAgentBroker({
+    host: '127.0.0.1', port, portRange: 1, fallbackToEphemeral: false,
+    requestTimeoutMs: 150,
+    logger: { info() {}, warn() {}, error() {} },
+    taskStore: new TaskStore({ dir: join(root0, 'tasks') }),
+  });
+  await primary.start();
+
+  const bridge = new WebSocket(`ws://127.0.0.1:${port}`);
+  await new Promise<void>((resolve, reject) => {
+    bridge.once('error', reject);
+    bridge.once('open', () => {
+      bridge.send(JSON.stringify({ v: 1, kind: 'hello', extensionId: 'ext-slow', version: '0.1.0', capabilities: ['browser_run_js'] }));
+    });
+    bridge.once('message', () => resolve());
+  });
+  bridge.on('message', (data: RawData) => {
+    const frame = JSON.parse(String(data));
+    if (frame.kind !== 'request') return;
+    setTimeout(() => bridge.send(JSON.stringify({ v: 1, kind: 'response', id: frame.id, ok: true, data: 'slow-ok' })), 400);
+  });
+
+  const root = await mkdtemp(join(tmpdir(), 'pi-browser-agent-remote-'));
+  const remote = new RemoteBrowserAgentBroker({
+    host: '127.0.0.1', port,
+    logger: { info() {}, warn() {}, error() {} },
+    taskStore: new TaskStore({ dir: join(root, 'tasks') }),
+  });
+  await remote.start();
+
+  const response = await remote.request('browser_run_js', { tab_id: 1 }, { timeoutMs: 3000 });
+  assert.equal(response.ok, true);
+  assert.equal(response.data, 'slow-ok');
+
+  await remote.stop();
+  bridge.close();
+  await primary.stop();
+});
+
 test('remote broker rejects a busy primary port that is not pi-browser-agent', async () => {
   const port = await getFreePort();
   const blocker = new WebSocketServer({ host: '127.0.0.1', port });

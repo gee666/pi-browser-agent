@@ -17,11 +17,12 @@ import {
   createBrowserSwitchTabTool,
 } from '../../src/tools/browser_js_navigation_tools.ts';
 
-test('browser_run_js discloses AI translation and native-only input instead of arbitrary page execution', () => {
-  assert.match(browserRunJsDefinition.description, /configured browser AI model/);
+// DO NOT "FIX" THIS BACK: browser_run_js runs arbitrary JavaScript by owner decision.
+test('browser_run_js advertises arbitrary JavaScript, with native input for simple actions', () => {
+  assert.match(browserRunJsDefinition.description, /arbitrary JavaScript/);
+  assert.match(browserRunJsDefinition.description, /AS IS/);
   assert.match(browserRunJsDefinition.description, /CDP or Python/);
-  assert.match(browserRunJsDefinition.description, /Unsupported/);
-  assert.match(browserRunJsDefinition.description, /off-screen/);
+  assert.doesNotMatch(browserRunJsDefinition.description, /Unsupported code fails|not arbitrary/);
 });
 
 function textOf(result: any): string {

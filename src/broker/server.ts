@@ -737,7 +737,11 @@ export class BrowserAgentBroker {
       // extension itself does not send request frames to the broker, so this
       // is safe and avoids requiring Chrome/MV3 to maintain one WebSocket per
       // pi process.
-      void this.request(frame.type, frame.params)
+      // Honour the proxy's deadline (clamped) instead of our 10 s default.
+      const proxiedTimeout = typeof frame.timeoutMs === 'number' && Number.isFinite(frame.timeoutMs) && frame.timeoutMs > 0
+        ? Math.min(frame.timeoutMs, 30 * 60 * 1000)
+        : undefined;
+      void this.request(frame.type, frame.params, { timeoutMs: proxiedTimeout })
         .then((response) => {
           socket.send(JSON.stringify({ ...response, id: frame.id }));
         })
