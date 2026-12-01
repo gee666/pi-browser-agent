@@ -26,6 +26,21 @@ import {
   throwIfAborted,
   type BrokerRequestOptions,
 } from './abort.ts';
+import { BROKER_VERSION, compareVersions } from './version.ts';
+import { yieldLegacyPrimary, type LegacyYield } from './legacy-yield.ts';
+
+/** How long a taker keeps retrying the bind while the previous host lets go. */
+const TAKEOVER_BIND_MS = 3_000;
+/** Do not retry an automatic takeover of the same host more often than this. */
+const AUTO_TAKEOVER_COOLDOWN_MS = 5 * 60_000;
+
+export interface TakeoverResult {
+  /** already: we host. free: nobody hosted. cooperative: new host handed over.
+   *  legacy: an old (< 0.0.29) host was made to let go via its inspector. */
+  mode: 'already' | 'free' | 'cooperative' | 'legacy';
+  previousPid?: number;
+  previousVersion?: string;
+}
 
 interface PendingRequest {
   resolve: (value: ResponseFrame) => void;
@@ -69,6 +84,11 @@ export class RemoteBrowserAgentBroker {
    *  whole budget again. */
   private coldBridgeMisses = 0;
   private coldBridgeSince: number | null = null;
+  readonly version: string;
+  private readonly autoTakeover: boolean;
+  private readonly legacyYield: LegacyYield;
+  private takeoverPromise: Promise<TakeoverResult> | null = null;
+  private autoTakeoverAttempts = new Map<number, number>();
 
   constructor({
     host = '127.0.0.1',
@@ -76,7 +96,14 @@ export class RemoteBrowserAgentBroker {
     logger = console,
     requestTimeoutMs = 10_000,
     taskStore,
+    version = BROKER_VERSION,
+    autoTakeover = !process.env.PI_BA_NO_AUTO_TAKEOVER,
+    legacyYield = yieldLegacyPrimary,
   }: {
+    version?: string;
+    /** Newest code wins: take the bridge over from a host running older code. */
+    autoTakeover?: boolean;
+    legacyYield?: LegacyYield;
     host?: string;
     port?: number;
     logger?: BrokerLogger;
@@ -89,6 +116,9 @@ export class RemoteBrowserAgentBroker {
     this.logger = logger;
     this.requestTimeoutMs = requestTimeoutMs;
     this.taskStore = taskStore;
+    this.version = version;
+    this.autoTakeover = autoTakeover;
+    this.legacyYield = legacyYield;
   }
 
   async start(): Promise<void> {
@@ -406,7 +436,180 @@ export class RemoteBrowserAgentBroker {
       throw new Error('E_BRIDGE_DISCONNECTED');
     }
     this.validatedSocket = socket;
-    return data as ProbeResult;
+    const probe = data as ProbeResult;
+    setImmediate(() => this.maybeAutoTakeover(probe));
+    return probe;
+  }
+
+  /** Mark the bridge we host as explicitly chosen (see /browser:takeover). */
+  markHostedByCommand(): void {
+    this.promotedBroker?.markHostedByCommand();
+  }
+
+  /**
+   * Make THIS process host the Chrome bridge, whoever hosts it now.
+   *
+   * New hosts (>= 0.0.29) hand over cooperatively: they release the port,
+   * we bind it, then they drop Chrome and their proxies, which reconnect to
+   * us. Older hosts cannot be asked, so they are made to let go through their
+   * Node inspector (see legacy-yield.ts). Nobody is killed or suspended.
+   */
+  async takeover(options: { reason?: 'command' | 'auto' } = {}): Promise<TakeoverResult> {
+    if (this.stopped) throw new Error('Browser broker is stopped');
+    if (this.promotedBroker) {
+      if (options.reason !== 'auto') this.promotedBroker.markHostedByCommand();
+      return { mode: 'already' };
+    }
+    if (this.takeoverPromise) return await this.takeoverPromise;
+    const running = this.runTakeover(options.reason ?? 'command');
+    this.takeoverPromise = running;
+    try {
+      return await running;
+    } finally {
+      if (this.takeoverPromise === running) this.takeoverPromise = null;
+    }
+  }
+
+  private async runTakeover(reason: 'command' | 'auto'): Promise<TakeoverResult> {
+    let probe: ProbeResult;
+    try {
+      probe = await this.probePrimary();
+    } catch {
+      // Nobody usable hosts the bridge: simply compete for the free port.
+      const promoted = await this.promoteOrReconnect();
+      if (!promoted) throw new Error('Could not reach or replace the current browser broker');
+      if (reason === 'command') promoted.markHostedByCommand();
+      return { mode: 'free' };
+    }
+    const previousPid = probe.ownerPid;
+    const previousVersion = probe.brokerVersion;
+
+    const candidate = this.createCandidate();
+    let mode: TakeoverResult['mode'];
+    if (probe.supportsTakeover) {
+      const response = await this.sendTakeoverRequest(reason);
+      if (!response.ok) throw new Error(response.error?.message || 'The current host refused the takeover');
+      if (!await this.bindCandidate(candidate)) {
+        throw new Error('The port did not become free in time; the previous host will recover it');
+      }
+      try {
+        this.socket?.send(JSON.stringify({ v: 1, kind: 'takeover_done', id: response.id }));
+      } catch { /* the host closes on its own after a timeout */ }
+      this.closeSocket();
+      mode = 'cooperative';
+    } else {
+      if (!previousPid) throw new Error('The current host is too old to report its pid; restart that pi session');
+      const bound = await this.legacyYield({
+        pid: previousPid,
+        port: this.port,
+        bind: () => this.bindCandidate(candidate),
+        // Our own proxy socket is one of the connections about to be dropped;
+        // detach it first so its close does not trigger a heal/promotion race.
+        beforeDrop: () => this.closeSocket(),
+        logger: this.logger,
+      });
+      if (!bound) throw new Error('The port did not become free in time; the previous host will recover it');
+      this.closeSocket();
+      mode = 'legacy';
+    }
+    if (this.stopped) {
+      await candidate.stop();
+      throw new Error('Browser broker is stopped');
+    }
+    if (reason === 'command') candidate.markHostedByCommand();
+    this.adoptPromoted(candidate);
+    this.logger.info?.('[pi-browser-agent] took over the browser bridge', { mode, previousPid, previousVersion, reason });
+    return { mode, previousPid, previousVersion };
+  }
+
+  /** Newest code wins: a proxy running newer code than the host takes over. */
+  private maybeAutoTakeover(probe: ProbeResult): void {
+    if (!this.autoTakeover || this.stopped || this.promotedBroker || this.takeoverPromise) return;
+    if (probe.hostedByCommand || !probe.ownerPid) return;
+    if (compareVersions(this.version, probe.brokerVersion) <= 0) return;
+    const last = this.autoTakeoverAttempts.get(probe.ownerPid) ?? 0;
+    if (Date.now() - last < AUTO_TAKEOVER_COOLDOWN_MS) return;
+    this.autoTakeoverAttempts.set(probe.ownerPid, Date.now());
+    this.logger.info?.('[pi-browser-agent] host runs older code; taking over the bridge', {
+      hostPid: probe.ownerPid, hostVersion: probe.brokerVersion ?? '< 0.0.29', ourVersion: this.version,
+    });
+    void this.takeover({ reason: 'auto' }).catch((error) => {
+      this.logger.warn?.('[pi-browser-agent] automatic takeover failed', error);
+    });
+  }
+
+  private createCandidate(): BrowserAgentBroker {
+    return new BrowserAgentBroker({
+      host: this.host,
+      port: this.port,
+      portRange: 1,
+      fallbackToEphemeral: false,
+      logger: this.logger,
+      requestTimeoutMs: this.requestTimeoutMs,
+      taskStore: this.taskStore,
+      version: this.version,
+    });
+  }
+
+  /** Retry the bind while the previous host is letting go of the port. */
+  private async bindCandidate(candidate: BrowserAgentBroker, timeoutMs = TAKEOVER_BIND_MS): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      try {
+        await candidate.start();
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== 'EADDRINUSE') throw error;
+        if (this.stopped || Date.now() >= deadline) return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  }
+
+  private async sendTakeoverRequest(reason: string): Promise<ResponseFrame> {
+    await this.ensureConnected();
+    const socket = this.socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) throw new Error('E_BRIDGE_DISCONNECTED');
+    const id = randomUUID();
+    const response = new Promise<ResponseFrame>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.pendingRequests.delete(id);
+        reject(new Error('The current host did not answer the takeover request'));
+      }, 5_000);
+      timeout.unref?.();
+      this.pendingRequests.set(id, { resolve, reject, timeout });
+    });
+    socket.send(JSON.stringify({ v: 1, kind: 'takeover', id, pid: process.pid, version: this.version, reason }));
+    return await response;
+  }
+
+  /** Install a broker we bound ourselves as this process's primary. */
+  private adoptPromoted(candidate: BrowserAgentBroker): void {
+    this.unsubscribePromoted?.();
+    const offState = candidate.addBridgeStateListener((state) => this.emitBridgeState(state));
+    const offYield = candidate.addYieldListener(() => this.onPromotedYielded(candidate));
+    this.unsubscribePromoted = () => { offState(); offYield(); };
+    this.promotedBroker = candidate;
+    this.remoteProbe = candidate.probeConnectivity();
+    this.startupError = null;
+    this.healAttempt = 0;
+    this.cancelHealTimer();
+    for (const listener of [...this.promotionListeners]) {
+      try {
+        listener(candidate);
+      } catch (error) {
+        this.logger.warn?.('[pi-browser-agent] promotion listener failed', error);
+      }
+    }
+  }
+
+  /** Our promoted broker handed the bridge to a peer: go back to proxying. */
+  private onPromotedYielded(candidate: BrowserAgentBroker): void {
+    if (this.promotedBroker !== candidate) return;
+    this.unsubscribePromoted?.();
+    this.unsubscribePromoted = null;
+    this.promotedBroker = null;
+    void this.healInBackground('handed the browser bridge to another pi session');
   }
 
   private async sendControlRequest(kind: 'probe'): Promise<ResponseFrame> {
@@ -551,36 +754,15 @@ export class RemoteBrowserAgentBroker {
     this.promotionPromise = (async () => {
       // First try to become the new primary. If several remotes detect the
       // disconnect at once, exactly one should win this bind race.
-      const candidate = new BrowserAgentBroker({
-        host: this.host,
-        port: this.port,
-        portRange: 1,
-        fallbackToEphemeral: false,
-        logger: this.logger,
-        requestTimeoutMs: this.requestTimeoutMs,
-        taskStore: this.taskStore,
-      });
+      const candidate = this.createCandidate();
       try {
         await candidate.start();
         if (this.stopped) {
           await candidate.stop();
           return null;
         }
-        this.unsubscribePromoted?.();
-        this.unsubscribePromoted = candidate.addBridgeStateListener((state) => this.emitBridgeState(state));
-        this.promotedBroker = candidate;
-        this.remoteProbe = candidate.probeConnectivity();
-        this.startupError = null;
-        this.healAttempt = 0;
-        this.cancelHealTimer();
+        this.adoptPromoted(candidate);
         this.logger.info?.('[pi-browser-agent] promoted secondary broker to primary', { url: candidate.url });
-        for (const listener of [...this.promotionListeners]) {
-          try {
-            listener(candidate);
-          } catch (error) {
-            this.logger.warn?.('[pi-browser-agent] promotion listener failed', error);
-          }
-        }
         return candidate;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException)?.code;

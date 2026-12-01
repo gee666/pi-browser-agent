@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createServer } from 'node:http';
+import { createServer, type Server as HttpServer } from 'node:http';
 import type { Socket } from 'node:net';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 
@@ -14,10 +14,12 @@ import {
   createWelcomeFrame,
   parseIncomingFrame,
   type HelloFrame,
+  type TakeoverFrame,
   type ProbeResult,
   type ResponseFrame,
 } from './protocol.ts';
 import { TaskStore } from './task-store.ts';
+import { BROKER_VERSION } from './version.ts';
 import {
   abortError,
   onAbort,
@@ -69,6 +71,12 @@ export const COLD_MEMO_MISS_THRESHOLD = 2;
  *  comes back is picked up again quickly. */
 export const COLD_MEMO_TTL_MS = 30_000;
 
+/** A yielding primary refuses to rebind for this long, so its own recovery
+ *  loop cannot grab the port back in the gap before the taker binds it. */
+const TAKEOVER_WINDOW_MS = 10_000;
+/** How long a yielding primary waits for the taker's `takeover_done`. */
+const TAKEOVER_CONFIRM_MS = 5_000;
+
 export interface BridgeStateEvent {
   connected: boolean;
   probe: ProbeResult;
@@ -96,6 +104,13 @@ export class BrowserAgentBroker {
   readonly taskStore: TaskStore;
 
   private server: WebSocketServer | null = null;
+  private httpServer: HttpServer | null = null;
+  readonly version: string;
+  private yieldingUntil = 0;
+  private takeoverInFlight = false;
+  private takeoverConfirm: { socket: WebSocket; id: string; finish: (ok: boolean) => void } | null = null;
+  private yieldListeners = new Set<() => void>();
+  private hostedByCommand = false;
   private bridgeSocket: WebSocket | null = null;
   private bridgeHello: HelloFrame | null = null;
   private bridgeSessionSerial = 0;
@@ -136,7 +151,9 @@ export class BrowserAgentBroker {
     logger = console,
     requestTimeoutMs = 10_000,
     taskStore,
+    version = BROKER_VERSION,
   }: {
+    version?: string;
     host?: string;
     port?: number;
     /** Number of consecutive ports to try starting at `port` before falling
@@ -158,6 +175,19 @@ export class BrowserAgentBroker {
     this.logger = logger;
     this.requestTimeoutMs = requestTimeoutMs;
     this.taskStore = taskStore;
+    this.version = version;
+  }
+
+  /** Fired after this broker handed the bridge to a peer via takeover. */
+  addYieldListener(listener: () => void): () => void {
+    this.yieldListeners.add(listener);
+    return () => { this.yieldListeners.delete(listener); };
+  }
+
+  /** This host was chosen explicitly (/browser:takeover); automatic
+   *  newer-version takeovers leave it alone. */
+  markHostedByCommand(): void {
+    this.hostedByCommand = true;
   }
 
   get url(): string {
@@ -168,6 +198,10 @@ export class BrowserAgentBroker {
     return this.serializeLifecycle(async () => {
       if (this.server) {
         return;
+      }
+      if (Date.now() < this.yieldingUntil) {
+        // Handing the port to a peer: our own recovery must not grab it back.
+        throw Object.assign(new Error('Broker is handing the bridge over to another pi session'), { code: 'EADDRINUSE' });
       }
 
       this.startupError = null;
@@ -452,6 +486,7 @@ export class BrowserAgentBroker {
           this.port = candidate;
         }
         this.server = server;
+        this.httpServer = httpServer;
         // Only log post-listen server errors. Startup bind errors such as an
         // expected EADDRINUSE fallback are handled by onError and should not
         // be printed as scary broker failures.
@@ -619,6 +654,9 @@ export class BrowserAgentBroker {
       url: this.url,
       bridgeSessionSerial: this.bridgeSessionSerial,
       supportsBrokerProxy: true,
+      brokerVersion: this.version,
+      supportsTakeover: true,
+      hostedByCommand: this.hostedByCommand || undefined,
       role: 'primary',
       ownerPid: process.pid,
       listeningSince: this.listeningSince ? new Date(this.listeningSince).toISOString() : undefined,
@@ -660,6 +698,61 @@ export class BrowserAgentBroker {
         this.logger.warn?.('[pi-browser-agent] invalid bridge frame', error);
       }
     });
+  }
+
+  /**
+   * Cooperative handover of the Chrome bridge to the peer on `socket`.
+   *
+   * The listening PORT is released first while every connection (Chrome
+   * bridge, other proxies) stays open, so no other peer notices anything and
+   * only the taker races for the port. Once the taker confirms it is bound we
+   * close everything; Chrome and the other proxies then reconnect to it. If
+   * the taker never confirms, we still close and our own recovery (or a peer)
+   * rebinds the port.
+   */
+  private async handleTakeover(socket: WebSocket, frame: TakeoverFrame): Promise<void> {
+    if (this.takeoverInFlight || !this.server) {
+      socket.send(JSON.stringify(createErrorResponseFrame(frame.id, 'E_BUSY', this.server ? 'Another takeover is already in progress' : 'This broker is not hosting')));
+      return;
+    }
+    this.takeoverInFlight = true;
+    this.yieldingUntil = Date.now() + TAKEOVER_WINDOW_MS;
+    this.logger.info?.('[pi-browser-agent] handing the browser bridge over', { toPid: frame.pid, toVersion: frame.version, reason: frame.reason });
+    let confirmed = false;
+    try {
+      const done = new Promise<boolean>((resolve) => {
+        const onClose = () => finish(false);
+        const timer = setTimeout(() => finish(false), TAKEOVER_CONFIRM_MS);
+        timer.unref?.();
+        const finish = (ok: boolean) => {
+          clearTimeout(timer);
+          socket.off('close', onClose);
+          this.takeoverConfirm = null;
+          resolve(ok);
+        };
+        socket.once('close', onClose);
+        this.takeoverConfirm = { socket, id: frame.id, finish };
+      });
+      const http = this.httpServer;
+      // close() stops listening at once; its callback would wait for every
+      // live connection, so it is deliberately not awaited.
+      try { http?.close(); } catch { /* already closed */ }
+      socket.send(JSON.stringify(createResponseFrame(frame.id, { released: true, pid: process.pid, version: this.version })));
+      confirmed = await done;
+    } catch (error) {
+      this.logger.warn?.('[pi-browser-agent] takeover handling failed', error);
+    } finally {
+      try { await this.stop(); } catch { /* best effort */ }
+      this.httpServer = null;
+      this.hostedByCommand = false;
+      if (!confirmed) this.yieldingUntil = 0;
+      this.takeoverInFlight = false;
+    }
+    if (confirmed) {
+      for (const listener of [...this.yieldListeners]) {
+        try { listener(); } catch (error) { this.logger.warn?.('[pi-browser-agent] yield listener failed', error); }
+      }
+    }
   }
 
   private rejectPendingRequests(error: Error): void {
@@ -711,6 +804,17 @@ export class BrowserAgentBroker {
           this.logger.warn?.('[pi-browser-agent] failed to close stale bridge socket', error);
         }
       }
+      return;
+    }
+
+    if (frame.kind === 'takeover') {
+      void this.handleTakeover(socket, frame as TakeoverFrame);
+      return;
+    }
+
+    if (frame.kind === 'takeover_done') {
+      const confirm = this.takeoverConfirm;
+      if (confirm && confirm.socket === socket && confirm.id === frame.id) confirm.finish(true);
       return;
     }
 

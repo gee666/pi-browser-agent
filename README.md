@@ -103,6 +103,13 @@ If another pi instance owns port `7878`, this session connects through it. If ac
 
 The status line shows `browser: connected`, `browser: recovering`, or `browser: disconnected`. Transient disconnects and successful recovery do not produce notifications. After 60 seconds without a connection, the extension shows one short warning for that outage and continues retrying quietly. Broker logs and stack traces are not forwarded to the TUI. Use `activate_browser_agent_tools` for on-demand diagnostics.
 
+## Which pi session hosts the browser bridge
+
+Only one pi process hosts the Chrome bridge (port 7878); every other pi session proxies its browser calls through it.
+
+- **`/browser:takeover`** makes the current session the host. The previous host is not killed: hosts running 0.0.29 or newer hand over cooperatively (they release the port, the taker binds it, then Chrome and the other proxies reconnect to the taker). Older hosts cannot be asked, so they are made to let go through Node's built-in inspector (`SIGUSR1`): only their listening socket and broker connections are closed, the session keeps running and becomes a proxy. Node prints "Debugger listening/attached/ending" in that session's terminal; that is the only visible side effect.
+- **Newest code wins.** A proxy running a newer version than the host takes the bridge over automatically, the same way, so after an update the fleet converges on the newest code whoever won the port race. A host chosen with `/browser:takeover` is left alone. Set `PI_BA_NO_AUTO_TAKEOVER=1` to disable automatic takeovers in a session.
+
 ## WSL → Windows Chrome
 
 Loopback usually works with modern WSL setups. If your Windows Chrome cannot reach the broker on `127.0.0.1`:

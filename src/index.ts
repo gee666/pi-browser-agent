@@ -11,6 +11,7 @@ import { listInstances, removeInstanceFile, writeInstanceFile } from './util/ins
 import { LazyBrokerHandle, type BrokerLike } from './broker/lazy.ts';
 import { registerAllTools, resetRegisteredBrowserTools } from './tools/_register.ts';
 import { createBrowserAgentToolsTool, resetBrowserAgentToolState } from './tools/browser_agent_tools.ts';
+import { BROKER_VERSION } from './broker/version.ts';
 
 type BrowserAgentBrokerLike = BrowserAgentBroker | RemoteBrowserAgentBroker;
 type ExtensionUi = {
@@ -309,7 +310,44 @@ async function getOrCreateBroker(logger: BrokerLogger): Promise<BrowserAgentBrok
   return await startup;
 }
 
+/**
+ * /browser:takeover — make THIS pi session host the Chrome browser bridge,
+ * whoever hosts it now. The previous host is not killed: it hands over (or,
+ * if it runs old code, is made to let go) and continues as a proxy.
+ */
+export async function takeoverBridgeHosting(logger: BrokerLogger = quietBrokerLogger): Promise<string> {
+  const existing = brokerSingleton;
+  const broker = existing && existing.probeConnectivity().brokerListening ? existing : await getOrCreateBroker(logger);
+  if (broker instanceof BrowserAgentBroker) {
+    broker.markHostedByCommand();
+    return `This pi session (pid ${process.pid}, v${BROKER_VERSION}) already hosts the browser bridge.`;
+  }
+  const result = await broker.takeover({ reason: 'command' });
+  if (result.mode === 'already') {
+    return `This pi session (pid ${process.pid}, v${BROKER_VERSION}) already hosts the browser bridge.`;
+  }
+  // Chrome reconnects on its own after the old host dropped it.
+  await broker.ensureReady({ waitForBridgeMs: 15_000 });
+  const connected = broker.probeConnectivity().bridgeConnected;
+  const from = result.previousPid
+    ? ` from pid ${result.previousPid} (v${result.previousVersion ?? '< 0.0.29'}, ${result.mode} handover)`
+    : '';
+  return `This pi session (pid ${process.pid}, v${BROKER_VERSION}) now hosts the browser bridge${from}. `
+    + (connected ? 'Chrome is connected.' : 'Chrome has not reconnected yet; it retries on its own within ~30 s.');
+}
+
 export default async function piBrowserAgentExtension(pi: ExtensionAPI) {
+  pi.registerCommand?.('browser:takeover', {
+    description: 'Host the Chrome browser bridge in this session (takes it over from whichever session hosts it now)',
+    handler: async (_args: string, ctx: any) => {
+      try {
+        ctx?.ui?.notify?.(await takeoverBridgeHosting(), 'info');
+      } catch (error) {
+        ctx?.ui?.notify?.(`Browser takeover failed: ${error instanceof Error ? error.message : String(error)}`, 'error');
+      }
+    },
+  });
+
   const registerSessionTool = async (ctx?: ExtensionContextLike) => {
     const sessionGeneration = ++sessionLifecycleGeneration;
     for (const cleanup of [...sessionCleanups]) cleanup();

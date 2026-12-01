@@ -30,6 +30,18 @@ export const ProbeFrameSchema = Type.Object({
   id: Type.Optional(Type.String()),
 });
 
+/** Peer -> primary: "hand the Chrome bridge over to me". `takeover_done` tells
+ *  the yielding primary the taker has bound the port, so it may now close its
+ *  connections (Chrome and other proxies then reconnect to the taker). */
+export const TakeoverFrameSchema = Type.Object({
+  v: Type.Literal(PROTOCOL_VERSION),
+  kind: Type.Union([Type.Literal('takeover'), Type.Literal('takeover_done')]),
+  id: Type.String(),
+  pid: Type.Optional(Type.Number()),
+  version: Type.Optional(Type.String()),
+  reason: Type.Optional(Type.String()),
+});
+
 export const RequestFrameSchema = Type.Object({
   v: Type.Literal(PROTOCOL_VERSION),
   kind: Type.Literal('request'),
@@ -63,6 +75,7 @@ export const NotifyFrameSchema = Type.Object({
 export const AnyIncomingFrameSchema = Type.Union([
   HelloFrameSchema,
   ProbeFrameSchema,
+  TakeoverFrameSchema,
   RequestFrameSchema,
   ResponseFrameSchema,
   NotifyFrameSchema,
@@ -72,6 +85,7 @@ export type HelloFrame = Static<typeof HelloFrameSchema>;
 export type WelcomeFrame = Static<typeof WelcomeFrameSchema>;
 export type ProbeFrame = Static<typeof ProbeFrameSchema>;
 export type RequestFrame = Static<typeof RequestFrameSchema>;
+export type TakeoverFrame = Static<typeof TakeoverFrameSchema>;
 export type ResponseFrame = Static<typeof ResponseFrameSchema>;
 export type NotifyFrame = Static<typeof NotifyFrameSchema>;
 export type IncomingFrame = Static<typeof AnyIncomingFrameSchema>;
@@ -103,6 +117,14 @@ export interface ProbeResult {
   lastBridgeDisconnectedAt?: string;
   /** Why the bridge was last dropped (heartbeat timeout, socket close, ...). */
   lastBridgeDisconnectReason?: string;
+  /** Package version of the broker code that owns the listener. Absent on
+   *  brokers older than 0.0.29, which therefore always count as oldest. */
+  brokerVersion?: string;
+  /** Primary understands the cooperative `takeover` frame. */
+  supportsTakeover?: boolean;
+  /** Primary got the bridge via an explicit /browser:takeover. Automatic
+   *  newer-version takeovers leave such a host alone. */
+  hostedByCommand?: boolean;
 }
 
 export function parseIncomingFrame(raw: string): IncomingFrame {
