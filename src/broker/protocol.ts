@@ -117,11 +117,8 @@ export interface ProbeResult {
   lastBridgeDisconnectedAt?: string;
   /** Why the bridge was last dropped (heartbeat timeout, socket close, ...). */
   lastBridgeDisconnectReason?: string;
-  /** Package version of the broker code that owns the listener. Absent on
-   *  brokers older than 0.0.29, which therefore always count as oldest. */
+  /** Package version of the broker code that owns the listener. */
   brokerVersion?: string;
-  /** Primary understands the cooperative `takeover` frame. */
-  supportsTakeover?: boolean;
   /** Primary got the bridge via an explicit /browser:takeover. Automatic
    *  newer-version takeovers leave such a host alone. */
   hostedByCommand?: boolean;

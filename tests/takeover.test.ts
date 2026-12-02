@@ -1,18 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import net from 'node:net';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import WebSocket, { type RawData } from 'ws';
 
 import { BrowserAgentBroker } from '../src/broker/server.ts';
 import { RemoteBrowserAgentBroker } from '../src/broker/remote.ts';
 import { TaskStore } from '../src/broker/task-store.ts';
-import { yieldLegacyPrimary, type LegacyYield } from '../src/broker/legacy-yield.ts';
 import { compareVersions } from '../src/broker/version.ts';
 
 const quiet = { info() {}, warn() {}, error() {} };
@@ -38,8 +35,8 @@ async function primary(port: number, version = '0.0.29'): Promise<BrowserAgentBr
   return broker;
 }
 
-async function remote(port: number, version = '0.0.29', extra: { autoTakeover?: boolean; legacyYield?: LegacyYield } = {}): Promise<RemoteBrowserAgentBroker> {
-  const broker = new RemoteBrowserAgentBroker({ host: '127.0.0.1', port, logger: quiet, taskStore: await store(), version, autoTakeover: extra.autoTakeover ?? false, ...(extra.legacyYield ? { legacyYield: extra.legacyYield } : {}) });
+async function remote(port: number, version = '0.0.29', extra: { autoTakeover?: boolean } = {}): Promise<RemoteBrowserAgentBroker> {
+  const broker = new RemoteBrowserAgentBroker({ host: '127.0.0.1', port, logger: quiet, taskStore: await store(), version, autoTakeover: extra.autoTakeover ?? false });
   await broker.start();
   return broker;
 }
@@ -164,75 +161,4 @@ test('a host chosen with /browser:takeover is not taken over automatically', { t
   assert.equal(host.probeConnectivity().brokerListening, true);
   await newer.stop();
   await host.stop();
-});
-
-test('legacy hosts without takeover support are made to let go via legacyYield', { timeout: 20_000 }, async () => {
-  const port = await freePort();
-  const host = await primary(port);
-  // Pretend to be a pre-0.0.29 broker.
-  const realProbe = host.probeConnectivity.bind(host);
-  host.probeConnectivity = () => {
-    const { supportsTakeover: _s, brokerVersion: _v, ...rest } = realProbe();
-    return rest;
-  };
-  const chrome = fakeChrome(port, 'chrome');
-  await waitFor(() => realProbe().bridgeConnected);
-  let calledWith: any;
-  const legacyYield: LegacyYield = async (options) => {
-    calledWith = options;
-    (host as any).httpServer.close();
-    const bound = await options.bind();
-    await options.beforeDrop?.();
-    await host.stop();
-    return bound;
-  };
-  const taker = await remote(port, '0.0.29', { legacyYield });
-  const result = await taker.takeover();
-  assert.equal(result.mode, 'legacy');
-  assert.equal(calledWith.pid, process.pid);
-  assert.equal(calledWith.port, port);
-  await waitFor(() => taker.probeConnectivity().bridgeConnected);
-  chrome.stop();
-  await taker.stop();
-});
-
-test('legacy yield really frees the port of another live process without killing it', { timeout: 30_000 }, async (t) => {
-  const inspectorBusy = await fetch('http://127.0.0.1:9229/json/list').then(() => true).catch(() => false);
-  if (inspectorBusy) {
-    t.skip('inspector port 9229 is in use');
-    return;
-  }
-  process.env.XDG_STATE_HOME = await mkdtemp(join(tmpdir(), 'takeover-state-'));
-  const port = await freePort();
-  const fixture = fileURLToPath(new URL('./fixtures/legacy-host.ts', import.meta.url));
-  const child = spawn(process.execPath, [fixture, String(port)], { stdio: ['ignore', 'pipe', 'pipe'] });
-  let out = '';
-  child.stdout.on('data', (chunk) => { out += chunk; });
-  try {
-    await waitFor(() => out.includes('ready'), 10_000);
-    const ours = await primary(port).catch(() => null);
-    assert.equal(ours, null, 'port must be busy before the takeover');
-    const mine = new BrowserAgentBroker({ host: '127.0.0.1', port, portRange: 1, fallbackToEphemeral: false, logger: quiet, taskStore: await store() });
-    const bound = await yieldLegacyPrimary({
-      pid: child.pid!,
-      port,
-      bind: async () => {
-        const deadline = Date.now() + 3_000;
-        for (;;) {
-          try { await mine.start(); return true; } catch { if (Date.now() > deadline) return false; }
-          await new Promise((resolve) => setTimeout(resolve, 20));
-        }
-      },
-    });
-    assert.equal(bound, true);
-    assert.equal(mine.probeConnectivity().brokerListening, true);
-    await waitFor(() => out.includes('bridge closed'), 5_000);
-    assert.equal(child.exitCode, null, 'the previous host must still be running');
-    // The inspector is closed again afterwards.
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.equal(await fetch('http://127.0.0.1:9229/json/list').then(() => true).catch(() => false), false);
-    await mine.stop();
-  } finally {
-    child.kill();
-  }
 });

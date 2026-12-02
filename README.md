@@ -107,7 +107,7 @@ The status line shows `browser: connected`, `browser: recovering`, or `browser: 
 
 Only one pi process hosts the Chrome bridge (port 7878); every other pi session proxies its browser calls through it.
 
-- **`/browser:takeover`** makes the current session the host. The previous host is not killed: hosts running 0.0.29 or newer hand over cooperatively (they release the port, the taker binds it, then Chrome and the other proxies reconnect to the taker). Older hosts cannot be asked, so they are made to let go through Node's built-in inspector (`SIGUSR1`): only their listening socket and broker connections are closed, the session keeps running and becomes a proxy. Node prints "Debugger listening/attached/ending" in that session's terminal; that is the only visible side effect.
+- **`/browser:takeover`** makes the current session the host. The previous host is not killed: it is asked to hand over, releases the port, the taker binds it, then Chrome and the other proxies reconnect to the taker. The previous session keeps running as a proxy.
 - **Newest code wins.** A proxy running a newer version than the host takes the bridge over automatically, the same way, so after an update the fleet converges on the newest code whoever won the port race. A host chosen with `/browser:takeover` is left alone. Set `PI_BA_NO_AUTO_TAKEOVER=1` to disable automatic takeovers in a session.
 
 ## WSL → Windows Chrome

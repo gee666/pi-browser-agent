@@ -312,8 +312,8 @@ async function getOrCreateBroker(logger: BrokerLogger): Promise<BrowserAgentBrok
 
 /**
  * /browser:takeover — make THIS pi session host the Chrome browser bridge,
- * whoever hosts it now. The previous host is not killed: it hands over (or,
- * if it runs old code, is made to let go) and continues as a proxy.
+ * whoever hosts it now. The previous host is not killed: it hands over and
+ * continues as a proxy.
  */
 export async function takeoverBridgeHosting(logger: BrokerLogger = quietBrokerLogger): Promise<string> {
   const existing = brokerSingleton;
@@ -330,7 +330,7 @@ export async function takeoverBridgeHosting(logger: BrokerLogger = quietBrokerLo
   await broker.ensureReady({ waitForBridgeMs: 15_000 });
   const connected = broker.probeConnectivity().bridgeConnected;
   const from = result.previousPid
-    ? ` from pid ${result.previousPid} (v${result.previousVersion ?? '< 0.0.29'}, ${result.mode} handover)`
+    ? ` from pid ${result.previousPid} (v${result.previousVersion ?? 'unknown'})`
     : '';
   return `This pi session (pid ${process.pid}, v${BROKER_VERSION}) now hosts the browser bridge${from}. `
     + (connected ? 'Chrome is connected.' : 'Chrome has not reconnected yet; it retries on its own within ~30 s.');

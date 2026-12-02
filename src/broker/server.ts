@@ -655,7 +655,6 @@ export class BrowserAgentBroker {
       bridgeSessionSerial: this.bridgeSessionSerial,
       supportsBrokerProxy: true,
       brokerVersion: this.version,
-      supportsTakeover: true,
       hostedByCommand: this.hostedByCommand || undefined,
       role: 'primary',
       ownerPid: process.pid,
