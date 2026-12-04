@@ -18,7 +18,8 @@ Disconnected startup must not hide tools or flood the TUI with logs.
 `package.json` loads `src/index.ts` through `pi.extensions`. Runtime imports the
 public `ExtensionAPI` and `ToolDefinition` types from the package root.
 `pi.on('session_start')` registers tools and acquires the broker;
-`session_shutdown` releases sockets, timers, handles and signal listeners.
+`session_shutdown` releases sockets, timers, handles and signal listeners. Pi 1.8.0
+also emits it on terminal loss without SIGHUP, allowing up to five seconds for cleanup.
 `pi.registerTool` uses TypeBox parameters, execute's AbortSignal, text/image
 content, persisted details, outputSchema, structuredContent and isError.
 `ctx.ui.setStatus` and `notify` report connectivity with delayed outage warnings.
@@ -37,8 +38,9 @@ Chrome/MV3 connection lifetime, hello/probe/proxy compatibility and primary
 promotion are external boundaries. Shutdown, suspend and reload can race startup.
 Image/text limits, spilled files and JSON normalization must preserve usable output.
 Real Chrome/input-backend behavior is not covered by the automated bridge fixture.
-CLI E2E uses stdin-ignored JSON runs, not interactive reload/compaction or RPC abort;
-unit/lifecycle tests cover those underlying broker cancellation and teardown paths.
+CLI E2E uses stdin-ignored JSON runs, not interactive terminal loss,
+reload/compaction or RPC abort. Unit tests cover the broker cancellation and
+teardown paths, but do not exercise Pi's terminal-loss detection.
 Live E2E needs credentials for EVERGREEN_E2E_MODEL and may fail on provider outages.
 
 ## Tests
@@ -53,7 +55,7 @@ bridge task execution, result/error persistence, cross-process history and clean
 A live EVERGREEN_E2E_MODEL call must discover and execute browser_list_tasks even
 without Chrome. Settings/state are isolated; provider credentials are reused.
 These tests protect available tools, working forwarding and durable inspection,
-not merely individual helper outputs. Tested against Pi 1.7.0.
+not merely individual helper outputs. Tested against Pi 1.8.0.
 Pi's non-strict OpenAI fallback supports the unconstrained JSON values in
 browser_run_js.args; keep them unconstrained. Session startup/reload uses the
 existing teardown and reacquisition path. No custom renderers consume cached TUI arrays.
