@@ -22,6 +22,8 @@ public `ExtensionAPI` and `ToolDefinition` types from the package root.
 also emits it on terminal loss without SIGHUP, allowing up to five seconds for cleanup.
 `pi.registerTool` uses TypeBox parameters, execute's AbortSignal, text/image
 content, persisted details, outputSchema, structuredContent and isError.
+The shared `browser` namespace supports codemode discovery via `api('browser')`.
+The open output schema documents common result fields; tool-specific data is unchanged.
 `ctx.ui.setStatus` and `notify` report connectivity with delayed outage warnings.
 Tool parameters use JSON Schema-compatible TypeBox constructs; Pi 1.5.0 validates
 and coerces arguments with `@earendil-works/pi-schema`, not TypeBox validation.
@@ -52,10 +54,12 @@ primary and bridge chain, failure classification and history after store restart
 `tests/pi-cli.e2e.ts` runs EVERGREEN_PI_BIN (fallback: pi on PATH), stdin ignored.
 A local SSE fixture checks all declarations in provider-bound requests, actual
 bridge task execution, result/error persistence, cross-process history and cleanup.
+It also checks codemode namespace and signature lookup, declared result descriptions,
+and structured success and failure values.
 A live EVERGREEN_E2E_MODEL call must discover and execute browser_list_tasks even
 without Chrome. Settings/state are isolated; provider credentials are reused.
 These tests protect available tools, working forwarding and durable inspection,
-not merely individual helper outputs. Tested against Pi 1.8.0.
+not merely individual helper outputs. CLI tested against Pi 1.9.0.
 Pi's non-strict OpenAI fallback supports the unconstrained JSON values in
 browser_run_js.args; keep them unconstrained. Session startup/reload uses the
 existing teardown and reacquisition path. No custom renderers consume cached TUI arrays.

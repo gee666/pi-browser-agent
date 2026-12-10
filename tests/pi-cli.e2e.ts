@@ -149,6 +149,33 @@ test('global Pi declares all tools offline, forwards tasks, persists history acr
       assert.ok(Array.isArray(request.tools));
       assert.deepEqual(request.tools.map((tool) => object(object(tool).function).name).sort(), names);
     }
+    const codemodeRequestIndex = requests.length;
+    selectedTool = 'codemode';
+    selectedParams = { code: `
+      const namespace = await api({ namespace: 'browser' });
+      const signature = await api('browser_get_task_history');
+      const result = await tools.browser_get_task_history({ taskId: ${JSON.stringify(details.taskId)} });
+      const failure = await tools.browser_get_task_history({ taskId: 'missing-task' });
+      return { namespace, signature, ok: result.ok, historyLength: result.history.length,
+        failure: { ok: failure.ok, code: failure.error.code } };
+    ` };
+    const scripted = toolEnd(await runPi(dir, port, 'evergreen/evergreen-fixture', 'Inspect browser history with codemode.',
+      ['-e', 'builtin:codemode', '--tools', '+codemode']), 'codemode');
+    assert.equal(scripted.isError, false);
+    const content = object(scripted.result).content;
+    assert.ok(Array.isArray(content));
+    const scriptOutput = object(JSON.parse(String(object(content.at(-1)).text)));
+    assert.match(String(scriptOutput.namespace), /browser_list_tasks/);
+    assert.match(String(scriptOutput.signature), /tools\.browser_get_task_history\(args: \{ taskId: string \}\): Promise<\{ ok\?: boolean/);
+    assert.equal(scriptOutput.ok, true);
+    assert.equal(scriptOutput.historyLength, 2);
+    assert.deepEqual(scriptOutput.failure, { ok: false, code: 'E_NOT_FOUND' });
+    const codemodeRequest = requests[codemodeRequestIndex];
+    assert.ok(Array.isArray(codemodeRequest.tools));
+    const historyDeclaration = codemodeRequest.tools.map((tool) => object(object(tool).function))
+      .find((tool) => tool.name === 'browser_get_task_history');
+    assert.match(String(historyDeclaration?.description), /Codemode: `tools\.browser_get_task_history\(args\)` resolves to .*ok\?/);
+
     const sessions = await readdir(path.join(dir, 'sessions'));
     const persisted = await Promise.all(sessions.map((file) => readFile(path.join(dir, 'sessions', file), 'utf8')));
     assert.ok(persisted.some((text) => text.includes('EVERGREEN_BRIDGE_FAILURE') && text.includes('"isError":true')));

@@ -14,7 +14,13 @@ function isJsonValue(value: unknown): value is JsonValue {
 export function withNativeResult<TParams extends TSchema>(tool: ToolDefinition<TParams, Record<string, unknown>>): ToolDefinition<TParams, Record<string, unknown>> {
   return {
     ...tool,
-    outputSchema: Type.Object({}, { additionalProperties: true }),
+    namespace: { name: 'browser', description: 'Inspect and control Chrome tabs, and browse task history.' },
+    outputSchema: Type.Object({
+      ok: Type.Optional(Type.Boolean()),
+      success: Type.Optional(Type.Boolean()),
+      result: Type.Optional(Type.Unknown()),
+      error: Type.Optional(Type.Object({ code: Type.String(), message: Type.String() }, { additionalProperties: true })),
+    }, { additionalProperties: true }),
     async execute(...args) {
       const result = await tool.execute(...args);
       // Details already cross a JSON session boundary. Normalize optional undefined
