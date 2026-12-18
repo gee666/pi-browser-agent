@@ -7,6 +7,7 @@ import type { ResponseFrame } from '../broker/protocol.ts';
 import { formatBridgeFailure } from '../broker/diagnostics.ts';
 import { assertValidTaskId, TaskCorruptionError, type TaskStoreEntry } from '../broker/task-store.ts';
 import { ABORT_ERROR_CODE, isAbortError } from '../broker/abort.ts';
+import { NATIVE_EVENTS_NOTE, useNativeEventsSchema } from './native-events.ts';
 import { assertExplicitTabTarget, tabIdSchema, type TabTargetError } from './tab-target.ts';
 
 interface ToolResult {
@@ -198,17 +199,18 @@ export function createBrowserRunTaskTool(broker: BrowserAgentBroker) {
   return {
     name: 'browser_run_task',
     label: 'browser_run_task',
-    description: 'Run a browser task end-to-end. The task may be described in natural English. Requires an explicit tab_id; the active tab is never used implicitly.',
-    promptSnippet: 'Run a browser task in the tab given by tab_id.',
+    description: 'Run a browser task end-to-end. The task may be described in natural English. Requires an explicit tab_id; the active tab is never used implicitly. ' + NATIVE_EVENTS_NOTE,
+    promptSnippet: 'Run a browser task in the tab given by tab_id (use_native_events=true only rarely, for OS-level input).',
     parameters: Type.Object({
       task: Type.String({ minLength: 1 }),
       tab_id: tabIdSchema(),
       debugMode: Type.Optional(Type.Boolean()),
       timeoutMs: Type.Optional(Type.Number({ minimum: 1 })),
+      use_native_events: useNativeEventsSchema(),
     }),
     async execute(
       _toolCallId: string,
-      params: { task: string; tab_id: number; debugMode?: boolean; timeoutMs?: number },
+      params: { task: string; tab_id: number; debugMode?: boolean; timeoutMs?: number; use_native_events?: boolean },
       signal?: AbortSignal,
     ): Promise<ToolResult> {
       // Lazily (re)acquire the broker so a killed primary is replaced on demand,
@@ -256,6 +258,7 @@ export function createBrowserRunTaskTool(broker: BrowserAgentBroker) {
         task: params.task,
         debugMode: params.debugMode ?? false,
         tab_id: params.tab_id,
+        ...(params.use_native_events ? { use_native_events: true } : {}),
       };
 
       await appendSafe(broker, taskId, {

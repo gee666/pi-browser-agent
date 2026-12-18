@@ -5,6 +5,7 @@ import type { BrowserAgentBroker } from '../broker/server.ts';
 import { formatBridgeFailure } from '../broker/diagnostics.ts';
 import { truncateAndSpill } from '../util/truncate.ts';
 import { assertExplicitTabTarget, tabIdSchema } from './tab-target.ts';
+import { NATIVE_EVENTS_NOTE, useNativeEventsSchema } from './native-events.ts';
 import { abortError, isAbortError, sleepUnlessAborted } from '../broker/abort.ts';
 
 interface ToolResult {
@@ -253,8 +254,8 @@ function createRequestTool(options: {
 // purpose by the repository owner. Do not bring it back.
 export const browserRunJsDefinition = {
   name: 'browser_run_js',
-  description: 'Run arbitrary JavaScript in the page. Scripts made of simple actions and reads (click, type, key presses, scrolling, DOM reads) are translated into real native input using the backend selected in extension settings (CDP or Python); any other script runs AS IS in the page (CDP Runtime.evaluate, CSP bypassed, `await` supported). The code is a function body: use `return` to get a value (e.g. `return document.title;`); a bare expression is returned too. `args` are available as `args`. JavaScript exceptions are returned in `exception`.',
-  promptSnippet: 'Run arbitrary JavaScript in a page (simple actions use native input).',
+  description: 'Run arbitrary JavaScript in the page. Scripts made of simple actions and reads (click, type, key presses, scrolling, DOM reads) are translated into real input events dispatched through CDP by default (see use_native_events for OS-level input); any other script runs AS IS in the page (CDP Runtime.evaluate, CSP bypassed, `await` supported). The code is a function body: use `return` to get a value (e.g. `return document.title;`); a bare expression is returned too. `args` are available as `args`. JavaScript exceptions are returned in `exception`. ' + NATIVE_EVENTS_NOTE,
+  promptSnippet: 'Run arbitrary JavaScript in a page (simple actions use CDP input; use_native_events=true for rare OS-level input).',
   parameters: Type.Object({
     tab_id: tabIdSchema(),
     code: Type.String({ minLength: 1 }),
@@ -263,6 +264,7 @@ export const browserRunJsDefinition = {
     world: Type.Optional(Type.Literal('main', { default: 'main' })),
     timeout_ms: Type.Optional(Type.Number({ minimum: 1, default: 120_000 })),
     capture_console: Type.Optional(Type.Boolean({ default: true })),
+    use_native_events: useNativeEventsSchema(),
   }),
 } as const;
 

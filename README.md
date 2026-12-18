@@ -75,11 +75,13 @@ The full toolkit registered for the session is:
 
 ## Tab targeting
 
-Create a background tab with `browser_create_tab` and pass its returned ID as `tab_id` to each tab-scoped tool. Inspection tools never navigate: call `browser_navigate` with the same `tab_id` first. Use `browser_switch_tab` or `active: true` on creation only when you intend to bring the tab forward. Pi tasks require tab-scoped CDP input. Tab listing, task history, and bridge maintenance do not target a tab.
+Create a background tab with `browser_create_tab` and pass its returned ID as `tab_id` to each tab-scoped tool. Inspection tools never navigate: call `browser_navigate` with the same `tab_id` first. Use `browser_switch_tab` or `active: true` on creation only when you intend to bring the tab forward. Tab listing, task history, and bridge maintenance do not target a tab.
 
 ## JavaScript input safety
 
-`browser_run_js` sends every supplied script to the Chrome extension's configured AI provider. To read a value, pass code such as `return document.title;`. The extension first tries to translate the source into a validated native plan; if it cannot, the source runs as is in the page (see below). Clicks, focus, typing, keys, shortcuts and scrolling use the input backend selected in extension settings, either CDP or Python. It scrolls off-screen targets into view before interacting, then reads their coordinates again. CDP works without the Python service installed. Only the Python backend needs that service and can affect the foreground desktop.
+`browser_run_js` sends every supplied script to the Chrome extension's configured AI provider. To read a value, pass code such as `return document.title;`. The extension first tries to translate the source into a validated native plan; if it cannot, the source runs as is in the page (see below). Clicks, focus, typing, keys, shortcuts and scrolling use CDP input by default. It scrolls off-screen targets into view before interacting, then reads their coordinates again. CDP works without the Python service installed.
+
+`browser_run_js` and `browser_run_task` accept an optional `use_native_events` boolean (default `false`). When `true`, input is sent as real OS-level mouse and keyboard events through python-input-control instead of CDP. Use it rarely, only when CDP input does not work (for example the site ignores or detects CDP-dispatched events). It needs the Python service and requires the user to enable Python input in the extension options; otherwise the call fails with `E_NATIVE_INPUT_DISABLED`. The tab is brought to the front and must stay active and visible while it runs, and the real mouse and keyboard are moved.
 
 **`browser_run_js` runs arbitrary JavaScript. Do not turn it back into a bounded interface.** Scripts the translator can express as native actions and DOM reads run as real native input. Every other script — or one whose translation fails — runs AS IS in the page through CDP `Runtime.evaluate` (CSP bypassed, `await` supported, console captured). JavaScript exceptions are returned in `exception`. Requesting remote object handles or disabling promise awaiting is unsupported.
 

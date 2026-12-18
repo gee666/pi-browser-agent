@@ -24,7 +24,7 @@ const PLACEHOLDER_TOOL_SPECS = [
   ['browser_get_network', 'Inspect network requests from the browser.'],
   ['browser_get_accessibility_tree', 'Read the accessibility tree.'],
   ['browser_get_performance_metrics', 'Read performance metrics.'],
-  ['browser_run_js', 'AI-translate JavaScript into validated native input and page reads.'],
+  ['browser_run_js', 'Run arbitrary JavaScript in a page; simple actions use CDP input, optional OS-level input via use_native_events.'],
   ['browser_create_tab', 'Create a new browser tab.'],
   ['browser_list_tabs', 'List browser tabs.'],
   ['browser_switch_tab', 'Switch to a browser tab.'],

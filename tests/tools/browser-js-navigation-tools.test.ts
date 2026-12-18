@@ -21,7 +21,13 @@ import {
 test('browser_run_js advertises arbitrary JavaScript, with native input for simple actions', () => {
   assert.match(browserRunJsDefinition.description, /arbitrary JavaScript/);
   assert.match(browserRunJsDefinition.description, /AS IS/);
-  assert.match(browserRunJsDefinition.description, /CDP or Python/);
+  assert.doesNotMatch(browserRunJsDefinition.description, /CDP or Python|extension settings/);
+  assert.match(browserRunJsDefinition.description, /CDP by default/);
+  assert.match(browserRunJsDefinition.description, /use_native_events/);
+  const flag = (browserRunJsDefinition.parameters as any).properties.use_native_events;
+  assert.equal(flag.default, false);
+  assert.match(flag.description, /E_NATIVE_INPUT_DISABLED/);
+  assert.match(flag.description, /RARELY/);
   assert.doesNotMatch(browserRunJsDefinition.description, /Unsupported code fails|not arbitrary/);
 });
 

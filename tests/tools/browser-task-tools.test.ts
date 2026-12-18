@@ -198,6 +198,28 @@ test('browser_run_task forwards an explicit tab_id instead of selecting the acti
   }
 });
 
+test('browser_run_task forwards use_native_events only when true', async () => {
+  const { broker } = await createBroker();
+  const received: any[] = [];
+  const socket = await connectBridge(broker, async (frame, ws) => {
+    if (frame.type !== 'browser_run_task') return;
+    received.push(frame.params);
+    ws.send(JSON.stringify({ v: 1, kind: 'response', id: frame.id, ok: true, data: { status: 'done' } }));
+  });
+  const tools = createToolHarness(broker);
+
+  try {
+    await tools.get('browser_run_task').execute('call-1', { task: 'Click', tab_id: 7 });
+    await tools.get('browser_run_task').execute('call-2', { task: 'Click', tab_id: 7, use_native_events: true });
+    assert.equal('use_native_events' in received[0], false);
+    assert.equal(received[1].use_native_events, true);
+    assert.match(tools.get('browser_run_task').description, /E_NATIVE_INPUT_DISABLED|use_native_events/);
+  } finally {
+    socket.close();
+    await broker.stop();
+  }
+});
+
 test('concurrent browser_run_task attempts return E_BUSY without crashing the caller', async () => {
   const { broker } = await createBroker();
   let activeRunId: string | null = null;
