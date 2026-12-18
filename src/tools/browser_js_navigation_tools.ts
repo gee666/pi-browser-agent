@@ -254,7 +254,7 @@ function createRequestTool(options: {
 // purpose by the repository owner. Do not bring it back.
 export const browserRunJsDefinition = {
   name: 'browser_run_js',
-  description: 'Run arbitrary JavaScript in the page. Scripts made of simple actions and reads (click, type, key presses, scrolling, DOM reads) are translated into real input events dispatched through CDP by default (see use_native_events for OS-level input); any other script runs AS IS in the page (CDP Runtime.evaluate, CSP bypassed, `await` supported). The code is a function body: use `return` to get a value (e.g. `return document.title;`); a bare expression is returned too. `args` are available as `args`. JavaScript exceptions are returned in `exception`. ' + NATIVE_EVENTS_NOTE,
+  description: 'Run arbitrary JavaScript in the page. Scripts made of simple actions and reads (click, type, key presses, scrolling, DOM reads) are translated into real input events dispatched through CDP by default (see use_native_events for OS-level input); input makes the tab active in its window because Chrome drops CDP input to hidden tabs, reads never switch tabs; any other script runs AS IS in the page (CDP Runtime.evaluate, CSP bypassed, `await` supported). The code is a function body: use `return` to get a value (e.g. `return document.title;`); a bare expression is returned too. `args` are available as `args`. JavaScript exceptions are returned in `exception`. ' + NATIVE_EVENTS_NOTE,
   promptSnippet: 'Run arbitrary JavaScript in a page (simple actions use CDP input; use_native_events=true for rare OS-level input).',
   parameters: Type.Object({
     tab_id: tabIdSchema(),
