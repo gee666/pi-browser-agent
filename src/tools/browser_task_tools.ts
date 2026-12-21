@@ -178,11 +178,11 @@ function formatHistorySummaryText(historySummary: any): string | null {
     .join('\n');
 }
 
-function formatResponseText(taskId: string, status: string, message?: string, historySummary?: any): string {
+function formatResponseText(taskId: string, status: string, message?: string, historySummary?: any, success = false): string {
   const lines = [
     `Browser task ${taskId}`,
     `Status: ${statusText(status)}`,
-    `Success: ${status === 'done' ? 'yes' : 'no'}`,
+    `Success: ${success ? 'yes' : 'no'}`,
     message ? `Message: ${message}` : null,
   ].filter(Boolean) as string[];
 
@@ -359,9 +359,14 @@ export function createBrowserRunTaskTool(broker: BrowserAgentBroker) {
 
       const historySummary = (response.data as any)?.historySummary;
 
-      return textResult(formatResponseText(taskId, status, message, historySummary), {
+      // A completed run can report a blocked goal, e.g. a rejected form value.
+      const data = response.data;
+      const blocked = typeof data === 'object' && data !== null &&
+        (('success' in data && data.success === false) || ('blocked' in data && data.blocked === true));
+      const success = status === 'done' && !runtimeError && !blocked;
+      return textResult(formatResponseText(taskId, status, message, historySummary, success), {
         ok: !runtimeError,
-        success: status === 'done' && !runtimeError,
+        success,
         taskId,
         status,
         result: runtimeError ? undefined : response.data,

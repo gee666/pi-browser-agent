@@ -164,6 +164,27 @@ test('browser_run_task happy path targets an explicit tab and records useful his
   }
 });
 
+test('browser_run_task reports a blocked fill as unsuccessful even when the run completed', async () => {
+  const { broker } = await createBroker();
+  const socket = await connectBridge(broker, async (frame, ws) => {
+    if (frame.type !== 'browser_run_task') return;
+    ws.send(JSON.stringify({
+      v: 1, kind: 'response', id: frame.id, ok: true,
+      data: { status: 'done', blocked: true, success: false, message: 'Field rejected the full value' },
+    }));
+  });
+  try {
+    const result = await createToolHarness(broker).get('browser_run_task').execute('call-1', {
+      task: 'Fill City', tab_id: 42,
+    });
+    assert.equal(result.details.success, false);
+    assert.match(textOf(result), /Success: no/);
+  } finally {
+    socket.close();
+    await broker.stop();
+  }
+});
+
 test('browser_run_task forwards an explicit tab_id instead of selecting the active tab', async () => {
   const { broker } = await createBroker();
   let receivedRequest: any;
