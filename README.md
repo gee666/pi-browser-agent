@@ -75,7 +75,7 @@ The full toolkit registered for the session is:
 
 ## Tab targeting
 
-Create a background tab with `browser_create_tab` and pass its returned ID as `tab_id` to each tab-scoped tool. Inspection tools never navigate: call `browser_navigate` with the same `tab_id` first. Use `browser_switch_tab` or `active: true` on creation only when you intend to bring the tab forward. Clicks, typing, keys and scrolling make the target tab active in its own window, because Chrome drops CDP input to hidden tabs; reads never switch tabs. Tab listing, task history, and bridge maintenance do not target a tab.
+Create a background tab with `browser_create_tab` and pass its returned ID as `tab_id` to each tab-scoped tool. Inspection tools never navigate: call `browser_navigate` with the same `tab_id` first. Use `browser_switch_tab` or `active: true` on creation only when you intend to bring the tab forward. CDP input and reads leave the active tab and window unchanged. Tab listing, task history, and bridge maintenance do not target a tab.
 
 ## JavaScript input safety
 
